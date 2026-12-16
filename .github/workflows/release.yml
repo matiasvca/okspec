@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to publish (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            label: windows-x86_64
+            targets: x86_64-pc-windows-msvc
+            archive: zip
+          - os: ubuntu-latest
+            platform: linux
+            label: linux-x86_64
+            targets: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: macos-latest
+            platform: macos
+            label: macos-arm64 + macos-x86_64
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            archive: tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust stable (${{ matrix.targets }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.platform }}
+
+      - name: Run offline test suite
+        run: cargo test --locked
+
+      - name: Build release binaries (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra TARGET_LIST <<< "${TARGETS}"
+          for target in "${TARGET_LIST[@]}"; do
+            echo "::group::Building ${target}"
+            cargo build --release --locked --target "${target}"
+            echo "::endgroup::"
+          done
+
+      - name: Build release binary (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked --target $env:TARGETS
+
+      - name: Package Unix archives (.tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          IFS=',' read -ra TARGET_LIST <<< "${TARGETS}"
+          for target in "${TARGET_LIST[@]}"; do
+            case "${target}" in
+              x86_64-unknown-linux-gnu) artifact_os="linux-x86_64" ;;
+              aarch64-apple-darwin)     artifact_os="macos-arm64" ;;
+              x86_64-apple-darwin)      artifact_os="macos-x86_64" ;;
+              *) echo "Unsupported target: ${target}" >&2; exit 1 ;;
+            esac
+            archive="okspec-${TAG_NAME}-${artifact_os}.tar.gz"
+            rm -rf staging
+            mkdir -p staging
+            cp "target/${target}/release/okspec" staging/
+            cp README.md config.example.toml staging/
+            tar -C staging -czf "dist/${archive}" okspec README.md config.example.toml
+            echo "Packaged dist/${archive}"
+          done
+
+      - name: Package Windows archive (.zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Archive = "okspec-$($env:TAG_NAME)-windows-x86_64.zip"
+          New-Item -ItemType Directory -Force -Path dist, staging | Out-Null
+          Copy-Item "target/$($env:TARGETS)/release/okspec.exe" staging/
+          Copy-Item README.md, config.example.toml staging/
+          Compress-Archive -Path staging/okspec.exe, staging/README.md, staging/config.example.toml -DestinationPath "dist/$Archive" -Force
+
+      - name: Upload packaged archives
+        uses: actions/upload-artifact@v7
+        with:
+          name: okspec-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download built archives
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum okspec-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" dist/* --clobber
+          else
+            gh release create "${TAG_NAME}" dist/* --title "${TAG_NAME}" --generate-notes
+          fi

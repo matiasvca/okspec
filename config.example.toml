@@ -1,0 +1,64 @@
+# okspec — Global Configuration Template (~/.okspec/config.toml)
+#
+# Copy this file to:
+#   Windows: %USERPROFILE%\.okspec\config.toml
+#   Linux/macOS: ~/.okspec/config.toml
+#
+# Security (ADR-004 / NFR-003):
+#   NEVER write literal API keys in this file.
+#   Only specify the NAME of the environment variable in `api_key_env`.
+
+[defaults]
+profile = "full"                  # "full" (G0..G3) | "lite" (G1 -> G3)
+privacy_mode = "ask_before_cloud" # "local_only" | "ask_before_cloud" | "auto_with_budget"
+monthly_budget_usd = 5.00
+kb_similarity_threshold = 0.78
+local_context_token_limit = 8000
+repo_scan_token_budget = 2500
+max_repair_retries = 2
+ui_port = 7777
+# editor = "code --wait"          # Optional; defaults to $VISUAL / $EDITOR / notepad / vi
+
+[local.ollama]
+base_url = "http://127.0.0.1:11434"
+embed_model = "nomic-embed-text"
+embed_num_gpu = 0                 # ADR-004: 0 = CPU/RAM so embeddings never evict qwen2.5:7b from 6 GB VRAM
+fast_model = "qwen2.5:3b"
+strong_model = "qwen2.5:7b"
+keep_alive = "5m"
+request_timeout_secs = 180
+
+# Optional: local OpenAI-compatible server (e.g. LM Studio)
+# [local.lm_studio]
+# base_url = "http://127.0.0.1:1234/v1"
+# fast_model = "qwen2.5-3b-instruct"
+# strong_model = "qwen2.5-7b-instruct"
+
+# BYOK (Bring Your Own Key) providers — optional cloud escalation governed by Cost & Privacy Gate
+[byok.openrouter]
+kind = "openai_compat"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+model = "anthropic/claude-3.7-sonnet"
+enabled = true
+input_cost_per_1m_usd = 3.00
+output_cost_per_1m_usd = 15.00
+timeout_secs = 120
+
+[byok.gemini]
+kind = "gemini"
+api_key_env = "GEMINI_API_KEY"
+model = "gemini-2.5-pro"
+enabled = true
+input_cost_per_1m_usd = 1.25
+output_cost_per_1m_usd = 10.00
+timeout_secs = 120
+
+[byok.anthropic]
+kind = "anthropic"
+api_key_env = "ANTHROPIC_API_KEY"
+model = "claude-sonnet-4-20250514"
+enabled = true
+input_cost_per_1m_usd = 3.00
+output_cost_per_1m_usd = 15.00
+timeout_secs = 120

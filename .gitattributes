@@ -1,0 +1,24 @@
+# Enforce LF line endings across all platforms so deterministic SHA-256 hashes
+# in docs/sdd/lock.json match identically on Windows, Linux, and macOS.
+* text=auto eol=lf
+
+docs/sdd/** text eol=lf
+*.md text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.wasm binary
+*.db binary
+*.sqlite binary

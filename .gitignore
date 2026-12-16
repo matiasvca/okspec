@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# okspec local operational state (SQLite DBs and caches)
+.okspec/
+*.db
+*.db-shm
+*.db-wal
+
+# Environment / local secrets (BYOK keys)
+.env
+.env.local
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

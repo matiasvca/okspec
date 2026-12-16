@@ -1,0 +1,52 @@
+[package]
+name = "okspec"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Local-First Agentic Spec-Driven Development (SDD) CLI workbench with HITL gates, deterministic Spec Linter, hybrid LLM proxy, embedded vector KB, web viewer, and MCP server."
+license = "MIT"
+
+[dependencies]
+# CLI & Interactive prompts (ADR-001: used only from src/cli/ & entrypoint)
+clap = { version = "4.5", features = ["derive", "env"] }
+inquire = "0.7"
+
+# Async runtime, HTTP client & embedded web viewer (ADR-001, ADR-002: rustls-tls only, no Node.js)
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "time", "io-std", "io-util", "sync", "net", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+axum = "0.8"
+
+# Serialization & configuration
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+toml = "0.8"
+
+# Embedded SQLite persistence (ADR-003: bundled SQLite, no external DLLs)
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Hashing, scanning, IDs, and timestamps
+sha2 = "0.10"
+ignore = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.16", features = ["v4", "serde"] }
+
+# Error handling & structured logging (ADR-001: tracing always to stderr)
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3.19"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+# Optimize only the local `okspec` crate in dev/test builds so pure-Rust vector math
+# (`NFR-004`: < 5 ms over 10k x 768) uses SIMD auto-vectorization without slowing down
+# compilation of external dependencies.
+[profile.dev]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 0

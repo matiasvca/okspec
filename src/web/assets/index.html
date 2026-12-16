@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>okspec</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-window-bar">
+        <div class="window-left">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="window-session">okspec :: loopback 127.0.0.1</span>
+          <span class="window-sep">/</span>
+          <span id="project-name" class="window-project">okspec</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-theme" class="btn btn-ghost" type="button" title="Toggle dark/light theme (key t)">[t] theme: dark</button>
+          <button id="btn-refresh" class="btn btn-primary" type="button" title="Reload artifacts and status (key r)">[r] refresh</button>
+        </div>
+      </div>
+
+      <div class="topbar-main">
+        <div class="brand-group">
+          <pre id="ascii-brand" class="ascii-brand" aria-label="okspec"></pre>
+          <div class="brand-meta">
+            <p class="brand-subtitle">
+              <span class="prompt-glyph">$</span> okspec ui <span class="brand-sep">·</span> Local-First Agentic SDD Workbench <span class="brand-sep">·</span> 100% offline
+            </p>
+            <div class="brand-title-row">
+              <span id="project-mode" class="chip chip-muted">—</span>
+              <span id="project-profile" class="chip chip-muted">—</span>
+              <span id="stale-pill" class="chip chip-ok">loading...</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <section id="alert-banner" class="alert-banner hidden" role="status"></section>
+
+    <section class="pipeline-strip" aria-label="SDD gate pipeline">
+      <div class="strip-label">
+        <span class="strip-prefix">┌─</span> SDD GATE PIPELINE
+      </div>
+      <div id="gate-pipeline" class="pipeline-grid"></div>
+      <div id="drift-summary" class="drift-box hidden"></div>
+    </section>
+
+    <nav class="tabbar" role="tablist" aria-label="Primary views">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-tab="artifacts">
+        <span class="tab-key">1</span> artifacts &amp; mermaid
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="trace">
+        <span class="tab-key">2</span> traceability graph
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="metrics">
+        <span class="tab-key">3</span> proxy metrics
+      </button>
+    </nav>
+
+    <main class="main-content">
+      <!-- TAB 1: Artifacts & Mermaid -->
+      <section id="tab-artifacts" class="tab-panel active" role="tabpanel">
+        <div class="artifacts-layout">
+          <aside class="doc-sidebar">
+            <div class="sidebar-section">
+              <div class="sidebar-heading">SDD GATES</div>
+              <ul id="gate-doc-list" class="doc-list"></ul>
+            </div>
+            <div class="sidebar-section">
+              <div class="sidebar-heading">SEALED ADRS</div>
+              <ul id="adr-doc-list" class="doc-list"></ul>
+            </div>
+          </aside>
+          <article class="doc-viewer">
+            <div id="doc-meta" class="doc-meta"></div>
+            <div id="doc-body" class="markdown-body">
+              <p class="empty-state">Loading artifacts...</p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 2: Traceability Graph -->
+      <section id="tab-trace" class="tab-panel" role="tabpanel">
+        <div id="trace-kpis" class="kpi-strip"></div>
+        <div class="trace-toolbar">
+          <div class="search-wrap">
+            <span class="search-prefix" aria-hidden="true">/</span>
+            <input
+              id="trace-search"
+              class="input-search"
+              type="search"
+              placeholder="filter by ID or title (e.g. REQ-007, ADR-004, TASK-015)..."
+            />
+          </div>
+          <select id="trace-task-filter" class="select-control" aria-label="Filter task status">
+            <option value="all">status: all</option>
+            <option value="done">status: done</option>
+            <option value="in_progress">status: in_progress</option>
+            <option value="blocked">status: blocked</option>
+            <option value="todo">status: todo</option>
+          </select>
+          <label class="toggle-label">
+            <input id="trace-stale-only" type="checkbox" />
+            <span>stale only</span>
+          </label>
+          <button id="trace-clear-selection" class="btn btn-ghost hidden" type="button">
+            [esc] clear
+          </button>
+        </div>
+        <div class="trace-workspace">
+          <div id="trace-graph-container" class="trace-graph-container">
+            <svg id="trace-svg" class="trace-svg" aria-hidden="true"></svg>
+            <div id="trace-columns" class="trace-columns"></div>
+          </div>
+          <aside id="trace-inspector" class="trace-inspector">
+            <div class="inspector-placeholder">
+              Select any node (<code>INT</code>, <code>REQ</code>, <code>ADR</code>, or <code>TASK</code>) to inspect its full traceability chain, status, and dependencies.
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 3: Proxy Metrics -->
+      <section id="tab-metrics" class="tab-panel" role="tabpanel">
+        <div class="metrics-toolbar">
+          <div class="metrics-title-group">
+            <h2 class="section-title"><span class="prompt-glyph">//</span> hybrid proxy telemetry</h2>
+            <span id="metrics-scope-label" class="chip chip-muted">current run</span>
+          </div>
+          <label class="toggle-label">
+            <input id="metrics-all-runs" type="checkbox" />
+            <span>include all runs</span>
+          </label>
+        </div>
+        <div id="metrics-kpis" class="metrics-kpi-grid"></div>
+        <div id="metrics-charts" class="metrics-charts-grid"></div>
+        <div class="panel-card">
+          <div class="panel-header">
+            <h3>routing log (<code>routing_decisions</code>)</h3>
+            <span id="metrics-table-count" class="chip chip-muted">0</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Phase</th>
+                  <th>Tier</th>
+                  <th>Provider / Model</th>
+                  <th>KB Sim</th>
+                  <th>Tokens (in/out)</th>
+                  <th>Latency</th>
+                  <th>Cost USD</th>
+                  <th>Fallback</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody id="metrics-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="tui-statusline" aria-label="Keyboard shortcuts">
+      <div class="statusline-left">
+        <span class="mode-tag">NORMAL</span>
+        <span>okspec ui</span>
+        <span class="statusline-sep">│</span>
+        <span>100% offline · read-only</span>
+      </div>
+      <div class="statusline-keys">
+        <span><kbd>1</kbd>-<kbd>3</kbd> views</span>
+        <span><kbd>/</kbd> search</span>
+        <span><kbd>r</kbd> refresh</span>
+        <span><kbd>t</kbd> theme</span>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/assets/mermaid.min.js"></script>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "project": "okspec",
+  "mode": "greenfield",
+  "profile": "full",
+  "gates": {
+    "g0_intent": {
+      "status": "approved",
+      "artifact": "docs/sdd/00-intent.md",
+      "sha256": "e91d6fcdbd00fa06f619785d418b85c912eeb0717f87701b1246cc85c8e77428",
+      "approved_at": "2026-12-13",
+      "ids": [
+        "INT-001",
+        "INT-002",
+        "INT-003",
+        "INT-004"
+      ]
+    },
+    "g1_spec": {
+      "status": "approved",
+      "artifact": "docs/sdd/01-spec.md",
+      "sha256": "c1b39c2d8259239814741026eb20ec2eff70591409efcc8cfd91b9df0c659dff",
+      "upstream_hash": "e91d6fcdbd00fa06f619785d418b85c912eeb0717f87701b1246cc85c8e77428",
+      "approved_at": "2026-12-13",
+      "ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004",
+        "REQ-005",
+        "REQ-006",
+        "REQ-007",
+        "REQ-008",
+        "REQ-009",
+        "REQ-010",
+        "REQ-011",
+        "NFR-001",
+        "NFR-002",
+        "NFR-003",
+        "NFR-004",
+        "NFR-005"
+      ]
+    },
+    "g2_arch": {
+      "status": "approved",
+      "artifact": "docs/sdd/02-architecture.md",
+      "sha256": "8f9031599992f37297db6492694a224aab6f58741c6c3ec6abc18fbe705e6243",
+      "adrs": [
+        {
+          "id": "ADR-001",
+          "path": "docs/sdd/adrs/ADR-001-single-crate-modular.md",
+          "sha256": "24099928bf8380d178a7a96d3202cdb59202ec5de808820f2a9d5f306fdc614d"
+        },
+        {
+          "id": "ADR-002",
+          "path": "docs/sdd/adrs/ADR-002-enum-dispatch-providers.md",
+          "sha256": "9c94925b62b37efe21067a973b3a8d56408eed9ae0a8c9d5c33b7ce757253549"
+        },
+        {
+          "id": "ADR-003",
+          "path": "docs/sdd/adrs/ADR-003-sqlite-pure-rust-vectors.md",
+          "sha256": "3ccfab538af2a2c406bf247ea2445062988d49f1f07dfa793dd3ea376f995a62"
+        },
+        {
+          "id": "ADR-004",
+          "path": "docs/sdd/adrs/ADR-004-hybrid-proxy-vram-policy.md",
+          "sha256": "c916ec40253c7fb0f4078d7782a61cc1f51e4f0936c11ff6a64382db198b5d15"
+        }
+      ],
+      "upstream_hash": "c1b39c2d8259239814741026eb20ec2eff70591409efcc8cfd91b9df0c659dff",
+      "approved_at": "2026-12-13",
+      "ids": [
+        "ARCH-001",
+        "ADR-001",
+        "ADR-002",
+        "ADR-003",
+        "ADR-004"
+      ]
+    },
+    "g3_plan": {
+      "status": "approved",
+      "artifact": "docs/sdd/03-plan.md",
+      "sha256": "fd927917ca0a5e93709d34b7b448bbe6350f215520ef9d5c2c54e3629af46d4d",
+      "upstream_hash": "8f9031599992f37297db6492694a224aab6f58741c6c3ec6abc18fbe705e6243",
+      "approved_at": "2026-12-13",
+      "ids": [
+        "TASK-001",
+        "TASK-002",
+        "TASK-003",
+        "TASK-004",
+        "TASK-005",
+        "TASK-006",
+        "TASK-007",
+        "TASK-008",
+        "TASK-009",
+        "TASK-010",
+        "TASK-011",
+        "TASK-012",
+        "TASK-013",
+        "TASK-014",
+        "TASK-015",
+        "TASK-016",
+        "TASK-017",
+        "TASK-018",
+        "TASK-019",
+        "TASK-020"
+      ]
+    }
+  }
+}
