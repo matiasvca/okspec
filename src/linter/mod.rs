@@ -107,7 +107,7 @@ impl SpecLinter {
             &mut diagnostics,
         ) else {
             // Even when frontmatter fails, check Mermaid fences so auto-repair gets complete feedback.
-            mermaid::check_mermaid_blocks(content, source_label, &mut diagnostics);
+            mermaid::check_mermaid_blocks(content, source_label, 0, &mut diagnostics);
             return LintReport { diagnostics };
         };
 
@@ -225,6 +225,6 @@ impl SpecLinter {
         traceability::check_traceability(doc, source_label, upstream, diagnostics);
 
         // LINT-007: Balanced Mermaid fences & supported diagram types
-        mermaid::check_mermaid_blocks(&doc.body, source_label, diagnostics);
+        mermaid::check_mermaid_blocks(&doc.body, source_label, doc.body_line_offset, diagnostics);
     }
 }

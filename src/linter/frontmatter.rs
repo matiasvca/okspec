@@ -114,10 +114,11 @@ pub fn check_ids(
 
     // 2. Flag malformed near-miss IDs in the body (e.g. `REQ-1`, `TASK-12`, `ADR-1000`).
     for (line, bad_id) in find_malformed_ids(&doc.body) {
+        let file_line = doc.body_line_offset + line;
         diagnostics.push(LintDiagnostic {
             rule_id: "LINT-002".to_string(),
             severity: LintSeverity::Error,
-            location: format!("{source_label}:{line}"),
+            location: format!("{source_label}:{file_line}"),
             message: format!(
                 "Malformed ID '{bad_id}'; must use exactly 3 digits (`^(INT|REQ|NFR|ADR|TASK)-\\d{{3}}$`)."
             ),
@@ -127,11 +128,12 @@ pub fn check_ids(
     // 3. Ensure no declared ID is duplicated within the document body.
     let mut first_seen: BTreeMap<String, usize> = BTreeMap::new();
     for declared in extract_declared_ids(&doc.body) {
-        if let Some(prev_line) = first_seen.insert(declared.id.raw.clone(), declared.line) {
+        let file_line = doc.body_line_offset + declared.line;
+        if let Some(prev_line) = first_seen.insert(declared.id.raw.clone(), file_line) {
             diagnostics.push(LintDiagnostic {
                 rule_id: "LINT-002".to_string(),
                 severity: LintSeverity::Error,
-                location: format!("{source_label}:{}", declared.line),
+                location: format!("{source_label}:{file_line}"),
                 message: format!(
                     "Duplicate ID '{}': already declared earlier on line {prev_line}.",
                     declared.id.raw
@@ -199,10 +201,11 @@ pub fn check_out_of_scope(
             });
         }
         Some(line) if !has_content => {
+            let file_line = doc.body_line_offset + line;
             diagnostics.push(LintDiagnostic {
                 rule_id: "LINT-005".to_string(),
                 severity: LintSeverity::Error,
-                location: format!("{source_label}:{line}"),
+                location: format!("{source_label}:{file_line}"),
                 message: "The `Out of Scope` section exists but is empty.".to_string(),
             });
         }

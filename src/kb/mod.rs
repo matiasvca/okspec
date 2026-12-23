@@ -647,7 +647,10 @@ pub struct RagQueryResult {
 }
 
 /// Minimum cosine similarity for a match to be rendered into prompt RAG snippets.
-pub const DEFAULT_RAG_MIN_SIMILARITY: f32 = 0.25;
+///
+/// Set to `0.75` so unrelated patterns from other projects (which typically score ~0.35–0.65
+/// under dense embeddings such as `nomic-embed-text`) do not pollute prompts with unrelated stacks.
+pub const DEFAULT_RAG_MIN_SIMILARITY: f32 = 0.75;
 
 /// Extracts promotable knowledge candidates from an **approved** `G1Spec` or `G2Arch` gate.
 ///

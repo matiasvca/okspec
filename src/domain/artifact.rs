@@ -133,6 +133,9 @@ pub struct ArtifactDocument {
     pub path: Option<PathBuf>,
     pub frontmatter: ArtifactFrontmatter,
     pub body: String,
+    /// Number of lines preceding `body` (i.e. frontmatter lines including `---` delimiters),
+    /// so `body_line_offset + body_line` yields the exact 1-based line number in the full file.
+    pub body_line_offset: usize,
     /// Lowercase 64-char hexadecimal `SHA-256` of the exact source bytes.
     pub sha256: String,
 }
@@ -162,6 +165,11 @@ impl ArtifactDocument {
             .clone()
             .unwrap_or_else(|| PathBuf::from("<in-memory.md>"));
         let (yaml_block, body) = split_frontmatter(content, &display_path)?;
+        let body_byte_offset = (body.as_ptr() as usize).saturating_sub(content.as_ptr() as usize);
+        let body_line_offset = content[..body_byte_offset]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count();
 
         let frontmatter: ArtifactFrontmatter =
             serde_yaml::from_str(yaml_block).map_err(|err| LintError::InvalidFrontmatter {
@@ -173,6 +181,7 @@ impl ArtifactDocument {
             path,
             frontmatter,
             body: body.to_string(),
+            body_line_offset,
             sha256,
         })
     }
@@ -388,6 +397,20 @@ pub fn extract_declared_ids(body: &str) -> Vec<DeclaredId> {
             && let Some(id) = leading_artifact_id(rest.trim())
         {
             declared.push(DeclaredId { id, line: line_num });
+            continue;
+        }
+
+        // Case 3: Ordered list definition item, e.g. `1. ADR-001: ...` or `2) **ADR-002** — ...`
+        let digit_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digit_len > 0 {
+            let after_digits = &trimmed[digit_len..];
+            if let Some(rest) = after_digits
+                .strip_prefix(". ")
+                .or_else(|| after_digits.strip_prefix(") "))
+                && let Some(id) = leading_artifact_id(rest.trim())
+            {
+                declared.push(DeclaredId { id, line: line_num });
+            }
         }
     }
 

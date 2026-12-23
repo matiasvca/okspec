@@ -89,7 +89,8 @@ pub fn check_spec_stories_and_criteria(
     }
 
     for section in &req_sections {
-        let loc = format!("{source_label}:{} ({})", section.line, section.id.raw);
+        let file_line = doc.body_line_offset + section.line;
+        let loc = format!("{source_label}:{file_line} ({})", section.id.raw);
 
         if !has_connextra_story(&section.content) {
             diagnostics.push(LintDiagnostic {

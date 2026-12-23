@@ -1,10 +1,12 @@
 //! SDD generation workflow and bounded Spec Linter auto-repair loop (`<= 2` retries)
 //! (`REQ-003`, `REQ-005`, `ADR-001`).
 
-use crate::domain::artifact::ArtifactDocument;
+use crate::domain::artifact::{
+    ArtifactDocument, ArtifactFrontmatter, ArtifactId, IdPrefix, extract_unique_ids,
+};
 use crate::domain::prompts::{
     PromptContext, build_g0_clarification_prompt, build_phase_prompt, build_repair_prompt,
-    parse_clarification_questions, strip_outer_markdown_fence,
+    normalize_llm_artifact, parse_clarification_questions,
 };
 use crate::domain::state_machine::StateMachine;
 use crate::error::{OkspecError, Result};
@@ -284,7 +286,7 @@ impl WorkflowEngine {
         let mut calls_made: u8 = 1;
         let mut repair_attempts: u8 = 0;
 
-        let mut current_markdown = strip_outer_markdown_fence(&initial_resp.content);
+        let mut current_markdown = normalize_llm_artifact(opts.phase, &initial_resp.content);
         write_artifact_file(&artifact_path, &current_markdown)?;
 
         // 4. Deterministic Spec Linter + bounded auto-repair loop (<= max_repair_retries).
@@ -298,6 +300,9 @@ impl WorkflowEngine {
             );
 
             if report.is_ok() {
+                if opts.phase == Phase::G2Arch {
+                    materialize_adrs_from_g2(sm.project_root(), &current_markdown, &upstream_ctx)?;
+                }
                 let gate = sm.complete_linting(token, true)?;
                 return Ok(GenerationOutcome {
                     phase: opts.phase,
@@ -369,7 +374,7 @@ impl WorkflowEngine {
             last_model = repair_resp.model;
             last_provider = repair_resp.provider;
 
-            current_markdown = strip_outer_markdown_fence(&repair_resp.content);
+            current_markdown = normalize_llm_artifact(opts.phase, &repair_resp.content);
             write_artifact_file(&artifact_path, &current_markdown)?;
         }
     }
@@ -463,7 +468,7 @@ impl WorkflowEngine {
         let mut calls_made: u8 = 1;
         let mut repair_attempts: u8 = 0;
 
-        let mut current_markdown = strip_outer_markdown_fence(&initial_routed.response.content);
+        let mut current_markdown = normalize_llm_artifact(opts.phase, &initial_routed.response.content);
         write_artifact_file(&artifact_path, &current_markdown)?;
 
         loop {
@@ -476,6 +481,9 @@ impl WorkflowEngine {
             );
 
             if report.is_ok() {
+                if opts.phase == Phase::G2Arch {
+                    materialize_adrs_from_g2(sm.project_root(), &current_markdown, &upstream_ctx)?;
+                }
                 let gate = sm.complete_linting(token, true)?;
                 return Ok(GenerationOutcome {
                     phase: opts.phase,
@@ -566,7 +574,7 @@ impl WorkflowEngine {
                 fallback_from = repair_routed.decision.fallback_from;
             }
 
-            current_markdown = strip_outer_markdown_fence(&repair_routed.response.content);
+            current_markdown = normalize_llm_artifact(opts.phase, &repair_routed.response.content);
             write_artifact_file(&artifact_path, &current_markdown)?;
         }
     }
@@ -674,6 +682,320 @@ fn write_artifact_file(path: &Path, markdown: &str) -> Result<()> {
     }
     fs::write(path, content.as_bytes()).map_err(|err| OkspecError::io_with_path(path, err))?;
     Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct ParsedInlineAdr {
+    id: String,
+    title: String,
+    lines: Vec<String>,
+}
+
+/// Extracts `ADR-NNN` decision blocks from a valid `docs/sdd/02-architecture.md` document and
+/// deterministically materializes individual `docs/sdd/adrs/ADR-NNN-<slug>.md` files so
+/// `okspec ok g2_arch`, `okspec trace`, `okspec export` (`AGENTS.md`), `okspec ui`, Knowledge
+/// Promotion, and `okspec mcp` all work out-of-the-box without extra LLM calls.
+pub fn materialize_adrs_from_g2(
+    project_root: &Path,
+    g2_markdown: &str,
+    upstream: &UpstreamContext,
+) -> Result<Vec<PathBuf>> {
+    let Ok(doc) = ArtifactDocument::parse(g2_markdown, None) else {
+        return Ok(Vec::new());
+    };
+    if doc.frontmatter.phase != Phase::G2Arch {
+        return Ok(Vec::new());
+    }
+
+    let parsed_adrs = extract_inline_adrs(&doc.body);
+    if parsed_adrs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let adrs_dir = project_root.join("docs").join("sdd").join("adrs");
+    fs::create_dir_all(&adrs_dir).map_err(|err| OkspecError::io_with_path(&adrs_dir, err))?;
+
+    // Fallback `derived_from` from G2 frontmatter filtered to real upstream REQ/NFR IDs.
+    let fallback_derived: Vec<String> = doc
+        .frontmatter
+        .derived_from
+        .iter()
+        .filter_map(|raw| ArtifactId::parse(raw.trim()))
+        .filter(|id| is_valid_upstream_req_or_nfr(id, upstream))
+        .map(|id| id.raw)
+        .collect();
+
+    let mut written = Vec::new();
+    for adr in parsed_adrs {
+        let block_text = adr.lines.join("\n");
+        let mut derived: Vec<String> = extract_unique_ids(&block_text)
+            .into_iter()
+            .filter(|id| is_valid_upstream_req_or_nfr(id, upstream))
+            .map(|id| id.raw)
+            .collect();
+        if derived.is_empty() {
+            derived = fallback_derived.clone();
+        }
+
+        let decision = extract_labeled_field(&adr.lines, &["decision", "decisión"]);
+        let rationale = extract_labeled_field(
+            &adr.lines,
+            &["rationale", "justificación", "justificacion", "context"],
+        );
+        let inviolable_rule = extract_labeled_field(
+            &adr.lines,
+            &["inviolable rule", "regla inviolable", "rule", "constraint"],
+        );
+
+        let fallback_body = adr
+            .lines
+            .iter()
+            .filter(|l| {
+                let lower = l.trim().to_ascii_lowercase();
+                !lower.starts_with("- **status") && !lower.starts_with("**status")
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let decision_text = decision
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let trimmed = fallback_body.trim();
+                if trimmed.is_empty() {
+                    adr.title.clone()
+                } else {
+                    trimmed.to_string()
+                }
+            });
+        let rule_text = inviolable_rule
+            .filter(|s| !s.is_empty())
+            .or(decision)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| adr.title.clone());
+
+        let mut body = format!(
+            "# {}: {}\n\n## Decision\n{}\n",
+            adr.id, adr.title, decision_text
+        );
+        if let Some(rat) = rationale.filter(|s| !s.is_empty()) {
+            body.push_str(&format!("\n## Rationale\n{rat}\n"));
+        }
+        body.push_str(&format!("\n## Inviolable Rule\n{rule_text}\n"));
+
+        let adr_doc = ArtifactDocument {
+            path: None,
+            frontmatter: ArtifactFrontmatter {
+                id: adr.id.clone(),
+                project: doc.frontmatter.project.clone(),
+                phase: Phase::G2Arch,
+                profile: doc.frontmatter.profile,
+                mode: doc.frontmatter.mode,
+                status: GateStatus::Draft,
+                derived_from: derived,
+                upstream_hash: doc.frontmatter.upstream_hash.clone(),
+                version: doc.frontmatter.version.or(Some(1)),
+                created_at: doc.frontmatter.created_at.clone(),
+                approved_at: None,
+            },
+            body,
+            body_line_offset: 0,
+            sha256: String::new(),
+        };
+        let rendered = adr_doc.render_markdown()?;
+
+        let slug = slugify_adr_title(&adr.title);
+        let file_name = if slug.is_empty() {
+            format!("{}.md", adr.id)
+        } else {
+            format!("{}-{slug}.md", adr.id)
+        };
+        let target_path = adrs_dir.join(&file_name);
+
+        // Remove any previous materialized file for the same ADR ID if the slug changed.
+        if let Ok(entries) = fs::read_dir(&adrs_dir) {
+            let id_prefix = format!("{}-", adr.id);
+            let exact_name = format!("{}.md", adr.id);
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path != target_path
+                    && path.is_file()
+                    && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                    && (name.starts_with(&id_prefix) || name == exact_name)
+                {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+
+        write_artifact_file(&target_path, &rendered)?;
+        written.push(target_path);
+    }
+
+    Ok(written)
+}
+
+fn is_valid_upstream_req_or_nfr(id: &ArtifactId, upstream: &UpstreamContext) -> bool {
+    match id.prefix {
+        IdPrefix::Req => {
+            upstream.declared_req_ids.is_empty() || upstream.declared_req_ids.contains(&id.raw)
+        }
+        IdPrefix::Nfr => {
+            upstream.declared_nfr_ids.is_empty() || upstream.declared_nfr_ids.contains(&id.raw)
+        }
+        _ => false,
+    }
+}
+
+fn extract_inline_adrs(body: &str) -> Vec<ParsedInlineAdr> {
+    let mut adrs: Vec<ParsedInlineAdr> = Vec::new();
+    let mut seen_ids = std::collections::BTreeSet::new();
+    let mut current: Option<ParsedInlineAdr> = None;
+    let mut in_fence = false;
+
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            if let Some(ref mut adr) = current {
+                adr.lines.push(raw_line.to_string());
+            }
+            continue;
+        }
+        if in_fence {
+            if let Some(ref mut adr) = current {
+                adr.lines.push(raw_line.to_string());
+            }
+            continue;
+        }
+
+        // A new H1/H2 heading ends any active ADR block.
+        if (trimmed.starts_with("# ") || trimmed.starts_with("## "))
+            && let Some(finished) = current.take()
+        {
+            adrs.push(finished);
+        }
+
+        if let Some((id, title)) = parse_adr_declaration_line(trimmed) {
+            if let Some(finished) = current.take() {
+                adrs.push(finished);
+            }
+            if seen_ids.insert(id.clone()) {
+                current = Some(ParsedInlineAdr {
+                    id,
+                    title,
+                    lines: Vec::new(),
+                });
+            }
+            continue;
+        }
+
+        if let Some(ref mut adr) = current {
+            if trimmed == "---" {
+                continue;
+            }
+            adr.lines.push(raw_line.to_string());
+        }
+    }
+
+    if let Some(finished) = current.take() {
+        adrs.push(finished);
+    }
+
+    adrs
+}
+
+/// Parses an ADR declaration line in heading (`### `ADR-001` — Title`),
+/// ordered list (`1. ADR-001: Title`), or bullet (`- **`ADR-001`** — Title`) form.
+fn parse_adr_declaration_line(trimmed: &str) -> Option<(String, String)> {
+    let candidate = if trimmed.starts_with('#') {
+        trimmed.trim_start_matches('#').trim()
+    } else if let Some(rest) = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+    {
+        rest.trim()
+    } else {
+        let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        trimmed[digits..]
+            .strip_prefix(". ")
+            .or_else(|| trimmed[digits..].strip_prefix(") "))?
+            .trim()
+    };
+
+    let after_open = candidate.trim_start_matches(['*', '_', '`', '[', '(']);
+    let token_end = after_open
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or(after_open.len());
+    let id = ArtifactId::parse(&after_open[..token_end])?;
+    if id.prefix != IdPrefix::Adr {
+        return None;
+    }
+
+    let mut rest = after_open[token_end..]
+        .trim_start_matches(['*', '_', '`', ']', ')'])
+        .trim_start();
+    if let Some(after_sep) = rest
+        .strip_prefix('—')
+        .or_else(|| rest.strip_prefix('–'))
+        .or_else(|| rest.strip_prefix('-'))
+        .or_else(|| rest.strip_prefix(':'))
+    {
+        rest = after_sep.trim_start();
+    }
+    let clean_title = rest.trim_matches(['*', '_', '`']).trim().to_string();
+    let title = if clean_title.is_empty() {
+        id.raw.clone()
+    } else {
+        clean_title
+    };
+    Some((id.raw, title))
+}
+
+fn extract_labeled_field(lines: &[String], labels: &[&str]) -> Option<String> {
+    for line in lines {
+        let trimmed = line
+            .trim()
+            .trim_start_matches(['-', '*', '•'])
+            .trim()
+            .trim_start_matches(['*', '_']);
+        let lower = trimmed.to_ascii_lowercase();
+        for label in labels {
+            if let Some(after_label) = lower.strip_prefix(label) {
+                let rem = after_label.trim_start_matches(['*', '_', ' ']);
+                if let Some(colon_pos) = trimmed[label.len()..].find(':') {
+                    let value = trimmed[label.len() + colon_pos + 1..]
+                        .trim_start_matches(['*', '_', ' '])
+                        .trim();
+                    if !value.is_empty() && rem.starts_with(':') {
+                        return Some(value.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn slugify_adr_title(title: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = true;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    slug.trim_matches('-').to_string()
 }
 
 #[cfg(test)]
@@ -969,5 +1291,105 @@ upstream_hash: {upstream_hash}
 
         assert_eq!(questions.len(), 3);
         assert!(questions[0].contains("volumen"));
+    }
+
+    #[tokio::test]
+    async fn workflow_materializes_individual_adr_files_from_g2_and_seals_them_on_approve() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut sm = StateMachine::init_with_store(
+            temp.path(),
+            StateStore::open_in_memory().expect("mem db"),
+            "demo",
+            ProjectMode::Greenfield,
+            Profile::Full,
+            false,
+        )
+        .expect("init");
+
+        // Approve G0 and G1.
+        let p0 = ProviderClient::Mock(MockClient::single_ok(valid_g0_markdown()));
+        WorkflowEngine::generate_phase(
+            &mut sm,
+            &p0,
+            &GenerateOptions::new(Phase::G0Intent, "qwen2.5:7b"),
+        )
+        .await
+        .expect("gen G0");
+        let g0 = sm.approve_gate(Phase::G0Intent).expect("approve G0");
+
+        let p1 = ProviderClient::Mock(MockClient::single_ok(valid_g1_markdown(&g0.sha256)));
+        WorkflowEngine::generate_phase(
+            &mut sm,
+            &p1,
+            &GenerateOptions::new(Phase::G1Spec, "qwen2.5:7b"),
+        )
+        .await
+        .expect("gen G1");
+        let g1 = sm.approve_gate(Phase::G1Spec).expect("approve G1");
+
+        // G2 with both heading (`### ADR-001`) and ordered list (`2. ADR-002:`) ADR formats.
+        let g2_md = format!(
+            "---\n\
+             id: ARCH-001\n\
+             project: demo\n\
+             phase: g2_arch\n\
+             profile: full\n\
+             mode: greenfield\n\
+             status: draft\n\
+             derived_from:\n\
+               - REQ-001\n\
+             upstream_hash: {}\n\
+             version: 1\n\
+             created_at: 2026-12-23\n\
+             ---\n\n\
+             ## Architecture Diagram\n\
+             ```mermaid\n\
+             flowchart TD\n\
+                 A[CLI] --> B[Store]\n\
+             ```\n\n\
+             ## Architecture Decision Records (ADRs)\n\n\
+             ### `ADR-001` — Embedded Storage Engine\n\
+             - **Covers:** `REQ-001`\n\
+             - **Decision:** Use embedded SQLite for zero-dependency local persistence.\n\
+             - **Rationale:** Keeps deployment to a single binary.\n\
+             - **Inviolable Rule:** All persistence must go through the local SQLite store.\n\n\
+             2. ADR-002: Modular Domain Core\n\
+             - **Decision:** Keep domain logic decoupled from CLI I/O.\n\
+             - **Rationale:** Enables deterministic testing.\n\
+             - **Status:** Approved\n",
+            g1.sha256
+        );
+
+        let p2 = ProviderClient::Mock(MockClient::single_ok(g2_md));
+        let outcome = WorkflowEngine::generate_phase(
+            &mut sm,
+            &p2,
+            &GenerateOptions::new(Phase::G2Arch, "qwen2.5:7b"),
+        )
+        .await
+        .expect("gen G2");
+        assert!(outcome.lint_report.is_ok());
+
+        // Verify individual ADR files were materialized automatically.
+        let adr1_path = temp
+            .path()
+            .join("docs/sdd/adrs/ADR-001-embedded-storage-engine.md");
+        let adr2_path = temp
+            .path()
+            .join("docs/sdd/adrs/ADR-002-modular-domain-core.md");
+        assert!(adr1_path.exists(), "ADR-001 file must be materialized");
+        assert!(adr2_path.exists(), "ADR-002 file must be materialized");
+
+        // Approve G2 and verify both ADRs are sealed in lock.json and trace edges exist.
+        let receipt = sm.approve_gate(Phase::G2Arch).expect("approve G2");
+        assert_eq!(receipt.adrs.len(), 2);
+        assert!(receipt.ids.contains(&"ADR-001".to_string()));
+        assert!(receipt.ids.contains(&"ADR-002".to_string()));
+
+        let adr1_doc = ArtifactDocument::from_file(&adr1_path).expect("parse ADR-001");
+        assert_eq!(adr1_doc.frontmatter.status, GateStatus::Approved);
+        assert_eq!(adr1_doc.frontmatter.derived_from, vec!["REQ-001"]);
+        let edges = crate::linter::traceability::extract_trace_edges(&adr1_doc);
+        assert!(edges.iter().any(|e| e.source_id == "REQ-001" && e.target_id == "ADR-001"));
     }
 }

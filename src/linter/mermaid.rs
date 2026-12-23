@@ -21,6 +21,7 @@ pub const SUPPORTED_MERMAID_TYPES: &[&str] = &[
 pub fn check_mermaid_blocks(
     body: &str,
     source_label: &str,
+    line_offset: usize,
     diagnostics: &mut Vec<LintDiagnostic>,
 ) {
     let mut in_any_fence = false;
@@ -30,7 +31,7 @@ pub fn check_mermaid_blocks(
     let mut first_statement: Option<(usize, String)> = None;
 
     for (idx, raw_line) in body.lines().enumerate() {
-        let line_num = idx + 1;
+        let line_num = line_offset + idx + 1;
         let trimmed = raw_line.trim();
 
         if !in_any_fence {

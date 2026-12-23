@@ -708,7 +708,11 @@ fn extract_task_dependencies(section_body: &str, self_id: &str) -> Vec<String> {
     let mut deps = Vec::new();
     for line in section_body.lines() {
         let lower = line.to_ascii_lowercase();
-        if lower.contains("depende de") || lower.contains("depends on") {
+        if lower.contains("depende de")
+            || lower.contains("depends on")
+            || lower.contains("dependencies")
+            || lower.contains("dependencias")
+        {
             for id in extract_unique_ids(line) {
                 if id.prefix == IdPrefix::Task && id.raw != self_id && !deps.contains(&id.raw) {
                     deps.push(id.raw);
@@ -872,5 +876,25 @@ mod tests {
         assert!(temp.path().join("AGENTS.md").exists());
         assert!(temp.path().join("CLAUDE.md").exists());
         assert!(temp.path().join("docs/sdd/prompts/TASK-001.md").exists());
+    }
+
+    #[test]
+    fn extract_task_dependencies_supports_dependencies_and_depends_on_labels() {
+        let body = "\
+### TASK-003 — Core Integration
+- **Covers:** `REQ-001`
+- **Dependencies:** `TASK-001`, `TASK-002`
+- **Files:** `src/lib.rs`
+";
+        assert_eq!(
+            extract_task_dependencies(body, "TASK-003"),
+            vec!["TASK-001".to_string(), "TASK-002".to_string()]
+        );
+
+        let spanish_body = "- **Dependencias:** `TASK-001`\n";
+        assert_eq!(
+            extract_task_dependencies(spanish_body, "TASK-002"),
+            vec!["TASK-001".to_string()]
+        );
     }
 }
