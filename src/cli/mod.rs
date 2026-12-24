@@ -208,6 +208,34 @@ pub enum Commands {
 
     /// Start the embedded MCP server (JSON-RPC 2.0 over stdio; logs strictly to stderr).
     Mcp,
+
+    /// Interactively select the default LLM provider and model (shorthand for `okspec config model`).
+    Model,
+
+    /// View or interactively manage global configuration (`~/.okspec/config.toml`) from the terminal.
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Display the active configuration and BYOK environment variable status (never prints secrets).
+    Show,
+
+    /// Interactively select the default LLM provider and model (Ollama, LM Studio, Gemini, Claude, OpenRouter, OpenAI).
+    Model,
+
+    /// Interactively configure privacy mode (`local_only` / `ask_before_cloud` / `auto_with_budget`) and monthly USD budget.
+    Privacy,
+
+    /// Reset global configuration to clean Local-First defaults.
+    Reset {
+        /// Skip interactive confirmation prompt.
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
 }
 
 /// Parses CLI arguments and dispatches the selected subcommand.
@@ -229,9 +257,21 @@ pub async fn execute(cli: Cli) -> Result<()> {
         return Ok(());
     };
 
-    let config = match cli.config {
-        Some(path) => Config::load_from_path(path)?,
-        None => Config::load_default()?,
+    let is_config_cmd = matches!(command, Commands::Model | Commands::Config { .. });
+    let (config_path, config) = match cli.config {
+        Some(path) => {
+            let loaded = if is_config_cmd {
+                Config::load_or_default(&path)?
+            } else {
+                Config::load_from_path(&path)?
+            };
+            (path, loaded)
+        }
+        None => {
+            let path = Config::default_config_path()?;
+            let loaded = Config::load_or_default(&path)?;
+            (path, loaded)
+        }
     };
 
     let project_root = match cli.project_dir {
@@ -329,5 +369,13 @@ pub async fn execute(cli: Cli) -> Result<()> {
             commands::cmd_ui(&project_root, &config, port, no_open).await
         }
         Commands::Mcp => commands::cmd_mcp(&project_root),
+        Commands::Model => commands::cmd_config_model(config, &config_path).await,
+        Commands::Config { action } => match action {
+            None => commands::cmd_config_interactive(config, &config_path).await,
+            Some(ConfigAction::Show) => commands::cmd_config_show(&config, &config_path),
+            Some(ConfigAction::Model) => commands::cmd_config_model(config, &config_path).await,
+            Some(ConfigAction::Privacy) => commands::cmd_config_privacy(config, &config_path),
+            Some(ConfigAction::Reset { yes }) => commands::cmd_config_reset(&config_path, yes),
+        },
     }
 }

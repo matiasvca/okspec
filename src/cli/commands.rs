@@ -5,7 +5,9 @@
 //! delegates all state transitions, scanning, linting, prompting, routing, and exporting to core modules.
 
 use crate::cli::interactive;
-use crate::config::{Config, PrivacyMode, Profile};
+use crate::config::{
+    BUILTIN_BYOK_PRESETS, Config, LmStudioConfig, PrivacyMode, Profile,
+};
 use crate::domain::artifact::ArtifactDocument;
 use crate::domain::export::{ExportTarget, Exporter, SddBundle};
 use crate::domain::state_machine::StateMachine;
@@ -18,6 +20,7 @@ use crate::kb::{
 };
 use crate::linter::SpecLinter;
 use crate::linter::traceability::extract_trace_edges;
+use crate::proxy::providers::OllamaClient;
 use crate::proxy::router::{HybridRouter, load_metrics_summary};
 use crate::scanner::RepoScanner;
 use crate::storage::{GateStatus, Phase, ProjectMode, TaskStatus};
@@ -114,6 +117,20 @@ pub async fn cmd_next(project_root: &Path, config: &Config, args: NextArgs) -> R
         config.defaults.privacy_mode
     };
 
+    let effective_provider: Option<String> = if args.provider.is_some() {
+        args.provider.clone()
+    } else if args.local_only {
+        None
+    } else {
+        config
+            .defaults
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("auto"))
+            .map(str::to_string)
+    };
+
     let router = HybridRouter::from_config(config, Some(effective_privacy))?;
     let keep_alive = Some(config.local.ollama.keep_alive.clone());
     let no_interactive = args.no_interactive;
@@ -146,7 +163,7 @@ pub async fn cmd_next(project_root: &Path, config: &Config, args: NextArgs) -> R
                 initial_idea: &idea,
                 repo_summary: repo_summary.as_deref(),
                 keep_alive: keep_alive.clone(),
-                explicit_provider: args.provider.as_deref(),
+                explicit_provider: effective_provider.as_deref(),
                 explicit_model: args.model.as_deref(),
             };
             match WorkflowEngine::generate_g0_questions_routed(
@@ -169,12 +186,21 @@ pub async fn cmd_next(project_root: &Path, config: &Config, args: NextArgs) -> R
         }
     }
 
-    let mut opts = GenerateOptions::new(
-        phase,
-        args.model
-            .clone()
-            .unwrap_or_else(|| config.local.ollama.strong_model.clone()),
-    );
+    let resolved_default_model = args.model.clone().unwrap_or_else(|| {
+        if let Some(ref prov) = effective_provider {
+            if let Some(byok) = config.byok.get(prov) {
+                return byok.model.clone();
+            }
+            if prov.eq_ignore_ascii_case("lm_studio")
+                && let Some(ref lm) = config.local.lm_studio
+            {
+                return lm.strong_model.clone();
+            }
+        }
+        config.local.ollama.strong_model.clone()
+    });
+
+    let mut opts = GenerateOptions::new(phase, resolved_default_model);
     opts.keep_alive = keep_alive;
     opts.feedback = args.feedback;
     opts.refresh = args.refresh;
@@ -233,7 +259,7 @@ pub async fn cmd_next(project_root: &Path, config: &Config, args: NextArgs) -> R
         &mut sm,
         &router,
         &opts,
-        args.provider.as_deref(),
+        effective_provider.as_deref(),
         args.model.as_deref(),
         |prompt| {
             if no_interactive {
@@ -924,6 +950,554 @@ fn open_url_in_browser(url: &str) {
 pub fn cmd_mcp(project_root: &Path) -> Result<()> {
     let server = crate::mcp::McpServer::new(project_root.to_path_buf());
     server.serve_stdio()
+}
+
+/// Executes `okspec config show` — displays active settings and BYOK env var status without ever printing secrets.
+pub fn cmd_config_show(config: &Config, config_path: &Path) -> Result<()> {
+    let exists_label = if config_path.exists() {
+        "saved on disk"
+    } else {
+        "not created yet (using built-in defaults)"
+    };
+
+    let active_provider_desc = match config
+        .defaults
+        .default_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("auto"))
+    {
+        None => format!(
+            "auto (Local-First Hybrid: ollama/{} + optional BYOK)",
+            config.local.ollama.strong_model
+        ),
+        Some(p) if p.eq_ignore_ascii_case("ollama") => format!(
+            "ollama (strong: {}, fast: {})",
+            config.local.ollama.strong_model, config.local.ollama.fast_model
+        ),
+        Some(p) if p.eq_ignore_ascii_case("lm_studio") => {
+            if let Some(ref lm) = config.local.lm_studio {
+                format!("lm_studio (strong: {}, fast: {})", lm.strong_model, lm.fast_model)
+            } else {
+                "lm_studio (not configured)".to_string()
+            }
+        }
+        Some(byok_key) => {
+            if let Some(entry) = config.byok.get(byok_key) {
+                let status = if Config::is_env_var_set(&entry.api_key_env) {
+                    "key set"
+                } else {
+                    "key NOT set"
+                };
+                format!("{byok_key} / {} ({}, {})", entry.model, entry.api_key_env, status)
+            } else {
+                format!("{byok_key} (not defined in [byok])")
+            }
+        }
+    };
+
+    println!("okspec global configuration");
+    println!("  Config file      : {} ({exists_label})", config_path.display());
+    println!("  Active provider  : {active_provider_desc}");
+    println!("  Privacy mode     : {}", config.defaults.privacy_mode);
+    println!("  Monthly budget   : ${:.2} USD", config.defaults.monthly_budget_usd);
+    println!("  Default profile  : {}", config.defaults.profile);
+    println!("  Web UI port      : {}", config.defaults.ui_port);
+    println!(
+        "  Editor           : {}",
+        config
+            .defaults
+            .editor
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("(auto: $VISUAL / $EDITOR / OS default)")
+    );
+    println!();
+    println!("Local providers:");
+    println!(
+        "  ollama           : {} | strong={} | fast={} | embed={}",
+        config.local.ollama.base_url,
+        config.local.ollama.strong_model,
+        config.local.ollama.fast_model,
+        config.local.ollama.embed_model
+    );
+    if let Some(ref lm) = config.local.lm_studio {
+        println!(
+            "  lm_studio        : {} | strong={} | fast={}",
+            lm.base_url, lm.strong_model, lm.fast_model
+        );
+    }
+
+    println!();
+    println!("Cloud BYOK providers (env vars only, ADR-004):");
+    if config.byok.is_empty() {
+        println!("  (none configured — run `okspec model` to add Gemini, Claude, OpenRouter, or OpenAI)");
+    } else {
+        for (name, prov) in &config.byok {
+            let enabled = if prov.enabled { "enabled" } else { "disabled" };
+            let key_status = if Config::is_env_var_set(&prov.api_key_env) {
+                "key set"
+            } else {
+                "key NOT set"
+            };
+            println!(
+                "  {name:<16} : model={} | env={} [{}] | {enabled}",
+                prov.model, prov.api_key_env, key_status
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// Executes `okspec config` (interactive top-level settings menu).
+pub async fn cmd_config_interactive(mut config: Config, config_path: &Path) -> Result<()> {
+    println!("okspec configuration wizard ({})\n", config_path.display());
+
+    loop {
+        let active_label = config
+            .defaults
+            .default_provider
+            .as_deref()
+            .unwrap_or("auto (Local-First Hybrid)");
+        let menu = vec![
+            format!("Provider & model          [current: {active_label}]"),
+            format!(
+                "Privacy & monthly budget  [current: {}, ${:.2}/mo]",
+                config.defaults.privacy_mode, config.defaults.monthly_budget_usd
+            ),
+            format!(
+                "General defaults          [profile: {}, ui port: {}]",
+                config.defaults.profile, config.defaults.ui_port
+            ),
+            "Show full configuration".to_string(),
+            "Done (exit)".to_string(),
+        ];
+
+        let choice = interactive::prompt_select_index(
+            "What would you like to configure?",
+            &menu,
+            0,
+            Some("Use arrow keys + Enter. Changes save automatically to config.toml."),
+        )?;
+
+        match choice {
+            0 => {
+                configure_model_in_place(&mut config, config_path).await?;
+                println!();
+            }
+            1 => {
+                configure_privacy_in_place(&mut config, config_path)?;
+                println!();
+            }
+            2 => {
+                configure_general_in_place(&mut config, config_path)?;
+                println!();
+            }
+            3 => {
+                println!();
+                cmd_config_show(&config, config_path)?;
+                println!();
+            }
+            _ => break,
+        }
+    }
+
+    Ok(())
+}
+
+/// Executes `okspec model` / `okspec config model` — interactive provider and model selector.
+pub async fn cmd_config_model(mut config: Config, config_path: &Path) -> Result<()> {
+    configure_model_in_place(&mut config, config_path).await
+}
+
+/// Executes `okspec config privacy` — interactive privacy mode and monthly budget setup.
+pub fn cmd_config_privacy(mut config: Config, config_path: &Path) -> Result<()> {
+    configure_privacy_in_place(&mut config, config_path)
+}
+
+/// Executes `okspec config reset [--yes]` — restores clean Local-First defaults.
+pub fn cmd_config_reset(config_path: &Path, yes: bool) -> Result<()> {
+    if !yes {
+        let confirmed = interactive::prompt_confirm(
+            &format!(
+                "Reset `{}` to default Local-First settings?",
+                config_path.display()
+            ),
+            false,
+        )?;
+        if !confirmed {
+            println!("Reset cancelled.");
+            return Ok(());
+        }
+    }
+
+    let fresh = Config::default();
+    fresh.save_to_path(config_path)?;
+    println!("Configuration reset to Local-First defaults: {}", config_path.display());
+    Ok(())
+}
+
+async fn configure_model_in_place(config: &mut Config, config_path: &Path) -> Result<()> {
+    let mut provider_options: Vec<String> = vec![
+        "Auto — Local-First Hybrid (Ollama + optional BYOK escalation)".to_string(),
+        format!(
+            "Local: Ollama ({})",
+            config.local.ollama.base_url
+        ),
+        "Local: LM Studio (OpenAI-compatible localhost)".to_string(),
+    ];
+
+    for preset in BUILTIN_BYOK_PRESETS {
+        let env_name = config
+            .byok
+            .get(preset.key)
+            .map(|c| c.api_key_env.as_str())
+            .unwrap_or(preset.default_api_key_env);
+        let key_badge = if Config::is_env_var_set(env_name) {
+            "key set"
+        } else {
+            "key not set"
+        };
+        let current_model = config
+            .byok
+            .get(preset.key)
+            .map(|c| format!(" — {}", c.model))
+            .unwrap_or_default();
+        provider_options.push(format!(
+            "Cloud BYOK: {} [{}]{}",
+            preset.display_name, key_badge, current_model
+        ));
+    }
+
+    let starting_cursor = match config.defaults.default_provider.as_deref() {
+        None | Some("auto") => 0,
+        Some("ollama") => 1,
+        Some("lm_studio") => 2,
+        Some(other) => BUILTIN_BYOK_PRESETS
+            .iter()
+            .position(|p| p.key.eq_ignore_ascii_case(other))
+            .map(|i| i + 3)
+            .unwrap_or(0),
+    };
+
+    let selected = interactive::prompt_select_index(
+        "Select your default LLM provider:",
+        &provider_options,
+        starting_cursor,
+        Some("Use arrow keys + Enter. You can still override per run with `okspec next --provider ...`."),
+    )?;
+
+    match selected {
+        0 => {
+            config.defaults.default_provider = None;
+            let edit_ollama = interactive::prompt_confirm(
+                "Would you also like to adjust your local Ollama models now?",
+                false,
+            )?;
+            if edit_ollama {
+                configure_ollama_models(config).await?;
+            }
+            config.save_to_path(config_path)?;
+            println!(
+                "\nSaved! Default provider set to `auto` (Local-First Hybrid) in {}",
+                config_path.display()
+            );
+        }
+        1 => {
+            configure_ollama_models(config).await?;
+            config.defaults.default_provider = Some("ollama".to_string());
+            config.save_to_path(config_path)?;
+            println!(
+                "\nSaved! Default provider: `ollama` (strong: `{}`, fast: `{}`, embed: `{}`) -> {}",
+                config.local.ollama.strong_model,
+                config.local.ollama.fast_model,
+                config.local.ollama.embed_model,
+                config_path.display()
+            );
+        }
+        2 => {
+            let current_lm = config.local.lm_studio.clone();
+            let base_url = interactive::prompt_text_with_default(
+                "LM Studio base URL:",
+                current_lm
+                    .as_ref()
+                    .map(|l| l.base_url.as_str())
+                    .unwrap_or("http://127.0.0.1:1234/v1"),
+                Some("Local OpenAI-compatible server endpoint"),
+            )?;
+            let strong_model = interactive::prompt_text_with_default(
+                "Primary (strong) model identifier:",
+                current_lm
+                    .as_ref()
+                    .map(|l| l.strong_model.as_str())
+                    .unwrap_or("qwen2.5-7b-instruct"),
+                None,
+            )?;
+            let fast_model = interactive::prompt_text_with_default(
+                "Fast model identifier (clarifications / quick tasks):",
+                current_lm
+                    .as_ref()
+                    .map(|l| l.fast_model.as_str())
+                    .unwrap_or(&strong_model),
+                None,
+            )?;
+            config.local.lm_studio = Some(LmStudioConfig {
+                base_url,
+                fast_model,
+                strong_model,
+                request_timeout_secs: current_lm.map(|l| l.request_timeout_secs).unwrap_or(180),
+            });
+            config.defaults.default_provider = Some("lm_studio".to_string());
+            config.save_to_path(config_path)?;
+            println!(
+                "\nSaved! Default provider set to `lm_studio` in {}",
+                config_path.display()
+            );
+        }
+        idx => {
+            let preset = &BUILTIN_BYOK_PRESETS[idx - 3];
+            let current_model = config
+                .byok
+                .get(preset.key)
+                .map(|c| c.model.as_str())
+                .unwrap_or(preset.suggested_models[0]);
+            let suggestions: Vec<String> = preset
+                .suggested_models
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+
+            let chosen_model = interactive::prompt_model_choice(
+                &format!("Select model for {}:", preset.display_name),
+                &suggestions,
+                current_model,
+                Some("Pick a curated model or choose 'Custom model name...' to type any model ID"),
+            )?;
+
+            let current_env = config
+                .byok
+                .get(preset.key)
+                .map(|c| c.api_key_env.as_str())
+                .unwrap_or(preset.default_api_key_env);
+
+            let api_key_env = loop {
+                let candidate = interactive::prompt_text_with_default(
+                    "Environment variable NAME holding your API key (never paste the secret itself):",
+                    current_env,
+                    Some("ADR-004: config.toml stores only the env var name, never the literal key"),
+                )?;
+                let mut probe = config.clone();
+                probe.upsert_byok_preset(preset, chosen_model.clone(), candidate.clone());
+                match probe.validate() {
+                    Ok(()) => break candidate,
+                    Err(err) => {
+                        println!("Invalid environment variable name: {err}");
+                    }
+                }
+            };
+
+            config.upsert_byok_preset(preset, chosen_model.clone(), api_key_env.clone());
+
+            let set_default = interactive::prompt_confirm(
+                &format!("Set `{}` ({chosen_model}) as your default provider for `okspec next`?", preset.key),
+                true,
+            )?;
+            if set_default {
+                config.defaults.default_provider = Some(preset.key.to_string());
+            }
+
+            if config.defaults.privacy_mode == PrivacyMode::LocalOnly {
+                let unlock = interactive::prompt_confirm(
+                    "Privacy mode is currently `local_only` (which blocks cloud calls). Switch to `ask_before_cloud`?",
+                    true,
+                )?;
+                if unlock {
+                    config.defaults.privacy_mode = PrivacyMode::AskBeforeCloud;
+                }
+            }
+
+            config.save_to_path(config_path)?;
+            println!(
+                "\nSaved! Configured `{}` with model `{chosen_model}` -> {}",
+                preset.key,
+                config_path.display()
+            );
+
+            if Config::is_env_var_set(&api_key_env) {
+                println!("  API key env `{api_key_env}` : detected (ready to use)");
+            } else {
+                println!("  API key env `{api_key_env}` : NOT set yet.");
+                if cfg!(windows) {
+                    println!("  Set it once in PowerShell (then open a new terminal):");
+                    println!("    setx {api_key_env} \"YOUR_API_KEY_HERE\"");
+                    println!("  Or for the current PowerShell session only:");
+                    println!("    $env:{api_key_env} = \"YOUR_API_KEY_HERE\"");
+                } else {
+                    println!("  Export it in your shell profile (~/.bashrc or ~/.zshrc):");
+                    println!("    export {api_key_env}=\"YOUR_API_KEY_HERE\"");
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn configure_ollama_models(config: &mut Config) -> Result<()> {
+    println!("Checking local Ollama models at {}...", config.local.ollama.base_url);
+    let detected = match OllamaClient::from_config(&config.local.ollama) {
+        Ok(client) => client.list_models().await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
+    let (chat_suggestions, embed_suggestions): (Vec<String>, Vec<String>) = if !detected.is_empty() {
+        println!("Found {} installed Ollama model(s).", detected.len());
+        let chat: Vec<String> = detected
+            .iter()
+            .filter(|m| !m.to_ascii_lowercase().contains("embed"))
+            .cloned()
+            .collect();
+        let embeds: Vec<String> = detected
+            .iter()
+            .filter(|m| m.to_ascii_lowercase().contains("embed"))
+            .cloned()
+            .collect();
+        (
+            if chat.is_empty() { detected.clone() } else { chat },
+            if embeds.is_empty() {
+                vec!["nomic-embed-text".to_string()]
+            } else {
+                embeds
+            },
+        )
+    } else {
+        println!("Ollama is not reachable right now — showing recommended local models.");
+        (
+            vec![
+                "qwen2.5:7b".to_string(),
+                "qwen2.5:3b".to_string(),
+                "llama3.1:8b".to_string(),
+                "mistral:7b".to_string(),
+            ],
+            vec!["nomic-embed-text".to_string()],
+        )
+    };
+
+    let strong = interactive::prompt_model_choice(
+        "Select primary (strong) Ollama model for SDD generation:",
+        &chat_suggestions,
+        &config.local.ollama.strong_model,
+        Some("Used for drafting G0..G3 artifacts"),
+    )?;
+    let fast = interactive::prompt_model_choice(
+        "Select fast Ollama model for G0 clarification & lightweight tasks:",
+        &chat_suggestions,
+        &config.local.ollama.fast_model,
+        Some("Can be a smaller model (e.g. qwen2.5:3b) or the same as your primary model"),
+    )?;
+    let embed = interactive::prompt_model_choice(
+        "Select Ollama embedding model for Vector KB (~/.okspec/kb.db):",
+        &embed_suggestions,
+        &config.local.ollama.embed_model,
+        Some("Runs on CPU/RAM (num_gpu = 0) to preserve GPU VRAM"),
+    )?;
+
+    config.local.ollama.strong_model = strong;
+    config.local.ollama.fast_model = fast;
+    config.local.ollama.embed_model = embed;
+    Ok(())
+}
+
+fn configure_privacy_in_place(config: &mut Config, config_path: &Path) -> Result<()> {
+    let options = vec![
+        "ask_before_cloud — Confirm every external BYOK call with cost preview (Recommended)".to_string(),
+        "auto_with_budget — Auto-approve BYOK calls up to the monthly USD budget".to_string(),
+        "local_only       — Strictly block all non-localhost traffic (100% offline)".to_string(),
+    ];
+    let cursor = match config.defaults.privacy_mode {
+        PrivacyMode::AskBeforeCloud => 0,
+        PrivacyMode::AutoWithBudget => 1,
+        PrivacyMode::LocalOnly => 2,
+    };
+
+    let picked = interactive::prompt_select_index(
+        "Select Cost & Privacy Gate mode (ADR-004):",
+        &options,
+        cursor,
+        None,
+    )?;
+
+    config.defaults.privacy_mode = match picked {
+        0 => PrivacyMode::AskBeforeCloud,
+        1 => PrivacyMode::AutoWithBudget,
+        _ => PrivacyMode::LocalOnly,
+    };
+
+    if config.defaults.privacy_mode != PrivacyMode::LocalOnly {
+        config.defaults.monthly_budget_usd = interactive::prompt_f64_with_default(
+            "Monthly BYOK spending cap (USD):",
+            config.defaults.monthly_budget_usd,
+            Some("Automatic safety ceiling before degrading back to local models"),
+        )?;
+    }
+
+    config.save_to_path(config_path)?;
+    println!(
+        "Saved! Privacy mode: `{}` | Monthly budget: `${:.2} USD` -> {}",
+        config.defaults.privacy_mode,
+        config.defaults.monthly_budget_usd,
+        config_path.display()
+    );
+    Ok(())
+}
+
+fn configure_general_in_place(config: &mut Config, config_path: &Path) -> Result<()> {
+    let profiles = vec![
+        "full — 4 gates (G0 Intent -> G1 Spec -> G2 Architecture/ADRs -> G3 Plan)".to_string(),
+        "lite — 2 gates (G1 Spec -> G3 Plan)".to_string(),
+    ];
+    let profile_cursor = match config.defaults.profile {
+        Profile::Full => 0,
+        Profile::Lite => 1,
+    };
+    let picked_profile = interactive::prompt_select_index(
+        "Default SDD profile for `okspec init`:",
+        &profiles,
+        profile_cursor,
+        None,
+    )?;
+    config.defaults.profile = if picked_profile == 0 {
+        Profile::Full
+    } else {
+        Profile::Lite
+    };
+
+    config.defaults.ui_port = interactive::prompt_u16_with_default(
+        "Default port for `okspec ui` (loopback 127.0.0.1):",
+        config.defaults.ui_port,
+        None,
+    )?;
+
+    let editor_input = interactive::prompt_text_with_default(
+        "Editor command for `okspec edit` (leave empty for OS/$EDITOR default):",
+        config.defaults.editor.as_deref().unwrap_or(""),
+        Some("e.g. `code --wait`, `notepad`, `vim`"),
+    )?;
+    config.defaults.editor = if editor_input.is_empty() {
+        None
+    } else {
+        Some(editor_input)
+    };
+
+    config.save_to_path(config_path)?;
+    println!(
+        "Saved! Profile: `{}` | UI port: `{}` -> {}",
+        config.defaults.profile,
+        config.defaults.ui_port,
+        config_path.display()
+    );
+    Ok(())
 }
 
 // =============================================================================

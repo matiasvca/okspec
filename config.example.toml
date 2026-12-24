@@ -11,6 +11,7 @@
 [defaults]
 profile = "full"                  # "full" (G0..G3) | "lite" (G1 -> G3)
 privacy_mode = "ask_before_cloud" # "local_only" | "ask_before_cloud" | "auto_with_budget"
+# default_provider = "gemini"     # Optional: "ollama" | "lm_studio" | "gemini" | "anthropic" | "openrouter" (omit for Auto Hybrid)
 monthly_budget_usd = 5.00
 kb_similarity_threshold = 0.78
 local_context_token_limit = 8000

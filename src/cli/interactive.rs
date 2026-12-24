@@ -6,7 +6,7 @@ use crate::error::{OkspecError, Result};
 use crate::kb::PromotionCandidate;
 use crate::proxy::guard::CloudApprovalPrompt;
 use crate::storage::Phase;
-use inquire::{Confirm, MultiSelect, Text};
+use inquire::{Confirm, MultiSelect, Select, Text};
 use std::env;
 use std::path::Path;
 use std::process::Command;
@@ -106,6 +106,130 @@ pub fn prompt_kb_promotion_selection(candidates: &[PromotionCandidate]) -> Resul
         }
     }
     Ok(indices)
+}
+
+/// Prompts the user to pick one option from `options` using arrow keys, returning its 0-based index.
+pub fn prompt_select_index(
+    message: &str,
+    options: &[String],
+    starting_cursor: usize,
+    help: Option<&str>,
+) -> Result<usize> {
+    if options.is_empty() {
+        return Err(OkspecError::Serialization(
+            "No selectable options available".to_string(),
+        ));
+    }
+
+    let cursor = starting_cursor.min(options.len().saturating_sub(1));
+    let mut select = Select::new(message, options.to_vec()).with_starting_cursor(cursor);
+    if let Some(h) = help {
+        select = select.with_help_message(h);
+    }
+
+    let chosen = select
+        .prompt()
+        .map_err(|err| OkspecError::Serialization(format!("Selection cancelled: {err}")))?;
+
+    options
+        .iter()
+        .position(|opt| opt == &chosen)
+        .ok_or_else(|| OkspecError::Serialization("Selected option not found".to_string()))
+}
+
+/// Prompts for a text value prefilled with `default`.
+pub fn prompt_text_with_default(
+    message: &str,
+    default: &str,
+    help: Option<&str>,
+) -> Result<String> {
+    let mut prompt = Text::new(message).with_default(default);
+    if let Some(h) = help {
+        prompt = prompt.with_help_message(h);
+    }
+    let answer = prompt
+        .prompt()
+        .map_err(|err| OkspecError::Serialization(format!("Interactive input cancelled: {err}")))?;
+    Ok(answer.trim().to_string())
+}
+
+/// Prompts for a yes/no confirmation with a configurable default.
+pub fn prompt_confirm(message: &str, default: bool) -> Result<bool> {
+    Confirm::new(message)
+        .with_default(default)
+        .prompt()
+        .map_err(|err| OkspecError::Serialization(format!("Confirmation cancelled: {err}")))
+}
+
+/// Prompts the user to pick a model from `suggestions` (highlighting `current`) or enter a custom model name.
+pub fn prompt_model_choice(
+    message: &str,
+    suggestions: &[String],
+    current: &str,
+    help: Option<&str>,
+) -> Result<String> {
+    const CUSTOM_OPTION: &str = "Custom model name...";
+
+    let mut options: Vec<String> = Vec::with_capacity(suggestions.len() + 2);
+    if !current.trim().is_empty() && !suggestions.iter().any(|s| s == current) {
+        options.push(current.to_string());
+    }
+    for s in suggestions {
+        if !options.iter().any(|existing| existing == s) {
+            options.push(s.clone());
+        }
+    }
+    options.push(CUSTOM_OPTION.to_string());
+
+    let cursor = options
+        .iter()
+        .position(|opt| opt == current)
+        .unwrap_or(0);
+
+    let idx = prompt_select_index(message, &options, cursor, help)?;
+    if options[idx] == CUSTOM_OPTION {
+        let custom = prompt_text_with_default(
+            "Enter model name:",
+            current,
+            Some("Exact model identifier expected by the selected provider"),
+        )?;
+        if custom.is_empty() {
+            return Err(OkspecError::Serialization(
+                "Model name cannot be empty".to_string(),
+            ));
+        }
+        Ok(custom)
+    } else {
+        Ok(options[idx].clone())
+    }
+}
+
+/// Prompts for a non-negative floating-point number (e.g. monthly USD budget).
+pub fn prompt_f64_with_default(message: &str, default: f64, help: Option<&str>) -> Result<f64> {
+    let default_str = format!("{default:.2}");
+    loop {
+        let raw = prompt_text_with_default(message, &default_str, help)?;
+        match raw.parse::<f64>() {
+            Ok(val) if val.is_finite() && val >= 0.0 => return Ok(val),
+            _ => {
+                println!("Please enter a valid non-negative number (e.g. 5.00).");
+            }
+        }
+    }
+}
+
+/// Prompts for a valid TCP port (`1..=65535`).
+pub fn prompt_u16_with_default(message: &str, default: u16, help: Option<&str>) -> Result<u16> {
+    let default_str = default.to_string();
+    loop {
+        let raw = prompt_text_with_default(message, &default_str, help)?;
+        match raw.parse::<u16>() {
+            Ok(val) if val >= 1 => return Ok(val),
+            _ => {
+                println!("Please enter a valid port number between 1 and 65535.");
+            }
+        }
+    }
 }
 
 /// Resolves the preferred editor command (`config.defaults.editor` -> `$VISUAL` -> `$EDITOR` -> OS fallback)

@@ -227,3 +227,57 @@ fn cli_status_trace_review_and_export_work_on_cloned_dogfooding_sdd_docs() {
     assert!(temp.path().join("docs/sdd/prompts/TASK-001.md").exists());
     assert!(temp.path().join("docs/sdd/prompts/TASK-020.md").exists());
 }
+
+#[test]
+fn cli_config_show_reset_and_model_help_work_offline() {
+    let config_home = tempfile::tempdir().expect("tempdir config home");
+
+    // `okspec config show` works cleanly even before config.toml exists on disk.
+    let show_before = okspec_bin()
+        .env("OKSPEC_HOME", config_home.path())
+        .args(["config", "show"])
+        .output()
+        .expect("run config show");
+    assert!(
+        show_before.status.success(),
+        "config show failed: {}",
+        String::from_utf8_lossy(&show_before.stderr)
+    );
+    let show_stdout = String::from_utf8_lossy(&show_before.stdout);
+    assert!(show_stdout.contains("okspec global configuration"));
+    assert!(show_stdout.contains("Local-First Hybrid"));
+    assert!(show_stdout.contains("ask_before_cloud"));
+
+    // `okspec config reset --yes` writes a clean config.toml under OKSPEC_HOME.
+    let reset_out = okspec_bin()
+        .env("OKSPEC_HOME", config_home.path())
+        .args(["config", "reset", "--yes"])
+        .output()
+        .expect("run config reset");
+    assert!(
+        reset_out.status.success(),
+        "config reset failed: {}",
+        String::from_utf8_lossy(&reset_out.stderr)
+    );
+    let saved_file = config_home.path().join("config.toml");
+    assert!(saved_file.exists(), "config.toml must be written on reset");
+
+    // `okspec config show` now reports saved on disk.
+    let show_after = okspec_bin()
+        .env("OKSPEC_HOME", config_home.path())
+        .args(["config", "show"])
+        .output()
+        .expect("run config show after reset");
+    assert!(show_after.status.success());
+    assert!(String::from_utf8_lossy(&show_after.stdout).contains("saved on disk"));
+
+    // `okspec model --help` and `okspec config --help` succeed cleanly.
+    for sub in [["model", "--help"], ["config", "--help"]] {
+        let out = okspec_bin()
+            .env("OKSPEC_HOME", config_home.path())
+            .args(sub)
+            .output()
+            .expect("run help");
+        assert!(out.status.success(), "help failed for {sub:?}");
+    }
+}

@@ -75,6 +75,17 @@ struct OllamaEmbedResponse {
     embedding: Vec<f32>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct OllamaTagEntry {
+    name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct OllamaTagsResponse {
+    #[serde(default)]
+    models: Vec<OllamaTagEntry>,
+}
+
 impl OllamaClient {
     /// Builds an [`OllamaClient`] from [`OllamaConfig`].
     pub fn from_config(cfg: &OllamaConfig) -> Result<Self, ProxyError> {
@@ -228,6 +239,54 @@ impl OllamaClient {
         }
 
         Self::parse_embed_response(&body, model)
+    }
+
+    /// Queries `GET /api/tags` on the local Ollama server to discover installed model names.
+    ///
+    /// Uses a short 3-second timeout so interactive CLI menus stay snappy when Ollama is offline.
+    pub async fn list_models(&self) -> Result<Vec<String>, ProxyError> {
+        let endpoint = format!("{}/api/tags", self.base_url);
+        let short_http = build_http_client("ollama", 3)?;
+        let response = short_http
+            .get(&endpoint)
+            .send()
+            .await
+            .map_err(|err| ProxyError::OllamaUnreachable {
+                base_url: self.base_url.clone(),
+                detail: err.to_string(),
+            })?;
+
+        let status = response.status().as_u16();
+        let body = response.text().await.map_err(|err| ProxyError::Http {
+            provider: "ollama".to_string(),
+            status: Some(status),
+            detail: format!("Error reading /api/tags response: {err}"),
+        })?;
+
+        if !(200..300).contains(&status) {
+            return Err(Self::map_http_status(status, &body, "tags"));
+        }
+
+        Self::parse_tags_response(&body)
+    }
+
+    /// Parses an Ollama `/api/tags` JSON response into a sorted, deduplicated list of model names.
+    pub fn parse_tags_response(body: &str) -> Result<Vec<String>, ProxyError> {
+        let parsed: OllamaTagsResponse =
+            serde_json::from_str(body).map_err(|err| ProxyError::InvalidResponse {
+                provider: "ollama".to_string(),
+                detail: format!("Invalid JSON from Ollama /api/tags: {err}"),
+            })?;
+
+        let mut models: Vec<String> = parsed
+            .models
+            .into_iter()
+            .map(|m| m.name.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .collect();
+        models.sort();
+        models.dedup();
+        Ok(models)
     }
 
     /// Parses an Ollama `/api/embeddings` JSON response into a non-empty `Vec<f32>`.
@@ -396,5 +455,22 @@ mod tests {
         let err_empty = OllamaClient::parse_embed_response(r#"{"embedding": []}"#, "nomic-embed-text")
             .expect_err("empty embedding must fail");
         assert!(matches!(err_empty, ProxyError::InvalidResponse { .. }));
+    }
+
+    #[test]
+    fn providers_ollama_parses_tags_response_sorted_and_deduped() {
+        let json = r#"{
+            "models": [
+                {"name": "qwen2.5:7b"},
+                {"name": "nomic-embed-text:latest"},
+                {"name": "qwen2.5:3b"},
+                {"name": "qwen2.5:7b"}
+            ]
+        }"#;
+        let models = OllamaClient::parse_tags_response(json).expect("parse tags");
+        assert_eq!(
+            models,
+            vec!["nomic-embed-text:latest", "qwen2.5:3b", "qwen2.5:7b"]
+        );
     }
 }

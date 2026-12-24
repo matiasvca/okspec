@@ -174,8 +174,13 @@ pub struct DefaultsConfig {
     #[serde(default = "default_ui_port")]
     pub ui_port: u16,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+
+    /// Optional preferred default provider (`"ollama"`, `"lm_studio"`, or a `[byok.<name>]` key).
+    /// When omitted (`None`), `okspec next` uses the Local-First Hybrid Router automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider: Option<String>,
 }
 
 impl Default for DefaultsConfig {
@@ -190,9 +195,76 @@ impl Default for DefaultsConfig {
             max_repair_retries: default_max_repair_retries(),
             ui_port: default_ui_port(),
             editor: None,
+            default_provider: None,
         }
     }
 }
+
+/// Built-in metadata preset for a supported BYOK cloud provider (used by `okspec model` / `okspec config`).
+#[derive(Debug, Clone, Copy)]
+pub struct ByokPreset {
+    pub key: &'static str,
+    pub display_name: &'static str,
+    pub kind: ByokKind,
+    pub base_url: Option<&'static str>,
+    pub default_api_key_env: &'static str,
+    pub suggested_models: &'static [&'static str],
+    pub input_cost_per_1m_usd: f64,
+    pub output_cost_per_1m_usd: f64,
+}
+
+/// Curated presets for native BYOK cloud adapters (`ADR-002`, `ADR-004`).
+pub const BUILTIN_BYOK_PRESETS: &[ByokPreset] = &[
+    ByokPreset {
+        key: "gemini",
+        display_name: "Google Gemini (Native API)",
+        kind: ByokKind::Gemini,
+        base_url: None,
+        default_api_key_env: "GEMINI_API_KEY",
+        suggested_models: &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+        input_cost_per_1m_usd: 1.25,
+        output_cost_per_1m_usd: 10.00,
+    },
+    ByokPreset {
+        key: "anthropic",
+        display_name: "Anthropic Claude (Native API)",
+        kind: ByokKind::Anthropic,
+        base_url: None,
+        default_api_key_env: "ANTHROPIC_API_KEY",
+        suggested_models: &[
+            "claude-sonnet-4-20250514",
+            "claude-3-7-sonnet-latest",
+            "claude-3-5-haiku-latest",
+        ],
+        input_cost_per_1m_usd: 3.00,
+        output_cost_per_1m_usd: 15.00,
+    },
+    ByokPreset {
+        key: "openrouter",
+        display_name: "OpenRouter (OpenAI-compatible multi-model)",
+        kind: ByokKind::OpenaiCompat,
+        base_url: Some("https://openrouter.ai/api/v1"),
+        default_api_key_env: "OPENROUTER_API_KEY",
+        suggested_models: &[
+            "anthropic/claude-3.7-sonnet",
+            "google/gemini-2.5-pro",
+            "openai/gpt-4o-mini",
+            "deepseek/deepseek-chat",
+        ],
+        input_cost_per_1m_usd: 3.00,
+        output_cost_per_1m_usd: 15.00,
+    },
+    ByokPreset {
+        key: "openai",
+        display_name: "OpenAI (Direct API)",
+        kind: ByokKind::OpenaiCompat,
+        base_url: Some("https://api.openai.com/v1"),
+        default_api_key_env: "OPENAI_API_KEY",
+        suggested_models: &["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"],
+        input_cost_per_1m_usd: 0.40,
+        output_cost_per_1m_usd: 1.60,
+    },
+];
 
 /// Local inference runtimes (Local-First default).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -415,6 +487,69 @@ impl Config {
         Self::load_or_default(path)
     }
 
+    /// Validates and persists this [`Config`] to `path` as pretty TOML (`ADR-004`: never writes literal secrets).
+    pub fn save_to_path(&self, path: impl AsRef<Path>) -> Result<()> {
+        self.validate()?;
+        let path = path.as_ref();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|err| OkspecError::io_with_path(parent, err))?;
+        }
+
+        let body = toml::to_string_pretty(self)
+            .map_err(|err| OkspecError::Serialization(format!("Failed to serialize config TOML: {err}")))?;
+        let header = "# okspec — Global Configuration (managed by `okspec config` / `okspec model`)\n\
+                      # Security (ADR-004): never store literal API keys here — only env var names in `api_key_env`.\n\n";
+        let full = format!("{header}{body}");
+        fs::write(path, full.as_bytes()).map_err(|err| OkspecError::io_with_path(path, err))?;
+        Ok(())
+    }
+
+    /// Validates and persists this [`Config`] to `~/.okspec/config.toml` (or `$OKSPEC_HOME/config.toml`).
+    pub fn save_default(&self) -> Result<PathBuf> {
+        let path = Self::default_config_path()?;
+        self.save_to_path(&path)?;
+        Ok(path)
+    }
+
+    /// Inserts or updates a BYOK provider entry from a [`ByokPreset`].
+    pub fn upsert_byok_preset(&mut self, preset: &ByokPreset, model: String, api_key_env: String) {
+        let existing = self.byok.get(preset.key);
+        let base_url = existing
+            .and_then(|c| c.base_url.clone())
+            .or_else(|| preset.base_url.map(str::to_string));
+        let input_cost = existing
+            .and_then(|c| c.input_cost_per_1m_usd)
+            .or(Some(preset.input_cost_per_1m_usd));
+        let output_cost = existing
+            .and_then(|c| c.output_cost_per_1m_usd)
+            .or(Some(preset.output_cost_per_1m_usd));
+        let timeout_secs = existing.map(|c| c.timeout_secs).unwrap_or_else(default_byok_timeout_secs);
+
+        self.byok.insert(
+            preset.key.to_string(),
+            ByokProviderConfig {
+                kind: preset.kind,
+                base_url,
+                api_key_env: api_key_env.trim().to_string(),
+                model: model.trim().to_string(),
+                enabled: true,
+                input_cost_per_1m_usd: input_cost,
+                output_cost_per_1m_usd: output_cost,
+                timeout_secs,
+            },
+        );
+    }
+
+    /// Returns `true` if the environment variable named `env_var` is currently set and non-empty
+    /// (without exposing its value).
+    pub fn is_env_var_set(env_var: &str) -> bool {
+        env::var(env_var)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    }
+
     /// Validates numeric ranges, URLs, and secret-handling invariants (`ADR-004`, `NFR-003`).
     pub fn validate(&self) -> Result<()> {
         if !self.defaults.monthly_budget_usd.is_finite() || self.defaults.monthly_budget_usd < 0.0 {
@@ -505,6 +640,25 @@ impl Config {
                     ))
                     .into());
                 }
+            }
+        }
+
+        if let Some(default_prov) = self
+            .defaults
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let is_builtin_local = default_prov.eq_ignore_ascii_case("auto")
+                || default_prov.eq_ignore_ascii_case("ollama")
+                || (default_prov.eq_ignore_ascii_case("lm_studio") && self.local.lm_studio.is_some());
+            let is_known_byok = self.byok.contains_key(default_prov);
+            if !is_builtin_local && !is_known_byok {
+                return Err(ConfigError::Validation(format!(
+                    "`defaults.default_provider` ('{default_prov}') must be 'ollama', 'lm_studio' (configured), 'auto', or a defined `[byok.<name>]` key"
+                ))
+                .into());
             }
         }
 
@@ -905,5 +1059,55 @@ enabled = false
         assert!(!is_localhost_url("https://openrouter.ai/api/v1"));
         assert!(!is_localhost_url("http://127.0.0.1.evil.com:11434"));
         assert!(!is_localhost_url("http://localhost@evil.com/api"));
+    }
+
+    #[test]
+    fn config_save_and_reload_roundtrip_and_default_provider_validation() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = temp.path().join("nested").join("config.toml");
+
+        let mut cfg = Config::default();
+        let gemini_preset = BUILTIN_BYOK_PRESETS
+            .iter()
+            .find(|p| p.key == "gemini")
+            .expect("gemini preset");
+        cfg.upsert_byok_preset(
+            gemini_preset,
+            "gemini-2.5-flash".to_string(),
+            "GEMINI_API_KEY".to_string(),
+        );
+        cfg.defaults.default_provider = Some("gemini".to_string());
+        cfg.defaults.privacy_mode = PrivacyMode::AutoWithBudget;
+        cfg.defaults.monthly_budget_usd = 10.0;
+
+        cfg.save_to_path(&cfg_path).expect("save config.toml");
+        let reloaded = Config::load_from_path(&cfg_path).expect("reload config.toml");
+
+        assert_eq!(reloaded.defaults.default_provider.as_deref(), Some("gemini"));
+        assert_eq!(reloaded.defaults.privacy_mode, PrivacyMode::AutoWithBudget);
+        assert!((reloaded.defaults.monthly_budget_usd - 10.0).abs() < f64::EPSILON);
+        assert_eq!(reloaded.byok["gemini"].model, "gemini-2.5-flash");
+        assert_eq!(reloaded.byok["gemini"].api_key_env, "GEMINI_API_KEY");
+
+        // Rejects unknown default_provider.
+        let mut invalid_default = reloaded.clone();
+        invalid_default.defaults.default_provider = Some("nonexistent".to_string());
+        assert!(invalid_default.save_to_path(&cfg_path).is_err());
+
+        // Rejects literal API key before writing to disk (`ADR-004`).
+        let mut leaked = Config::default();
+        leaked.upsert_byok_preset(
+            gemini_preset,
+            "gemini-2.5-flash".to_string(),
+            "AIzaSyLiteralSecretMustNeverSave".to_string(),
+        );
+        let leak_err = leaked
+            .save_to_path(temp.path().join("never.toml"))
+            .expect_err("must reject literal secret on save");
+        assert!(matches!(
+            leak_err,
+            OkspecError::Config(ConfigError::LiteralSecretDetected { .. })
+        ));
+        assert!(!temp.path().join("never.toml").exists());
     }
 }

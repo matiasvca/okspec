@@ -153,8 +153,18 @@ ollama pull qwen2.5:3b
 ollama pull nomic-embed-text
 ```
 
-### Configuration (`~/.okspec/config.toml`)
-Copy [`config.example.toml`](config.example.toml) to `~/.okspec/config.toml` (Linux/macOS) or `%USERPROFILE%\.okspec\config.toml` (Windows).
+### Configuration (`okspec model` / `okspec config`)
+Configure providers, models, privacy mode, and monthly budget interactively right from the terminal — no manual TOML editing required:
+
+```bash
+okspec model          # Interactive arrow-key selector (Ollama, LM Studio, Gemini, Claude, OpenRouter, OpenAI)
+okspec config         # Full interactive configuration wizard
+okspec config show    # Inspect active provider, models, and BYOK env var status
+okspec config privacy # Adjust local_only / ask_before_cloud / auto_with_budget and USD budget
+okspec config reset   # Restore Local-First defaults
+```
+
+Settings are saved to `~/.okspec/config.toml` (Linux/macOS) or `%USERPROFILE%\.okspec\config.toml` (Windows); see [`config.example.toml`](config.example.toml) for reference.
 
 > **Security (`ADR-004` / `NFR-003`):** never store literal API keys in `config.toml`; specify only the environment variable **name** in `api_key_env` (e.g. `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`).
 

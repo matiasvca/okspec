@@ -150,6 +150,8 @@ pub fn render_welcome(use_color: bool) -> String {
         ("export", "Generate AGENTS.md, CLAUDE.md, and task prompt-pack"),
         ("ui", "Launch the 100% offline local web viewer on 127.0.0.1"),
         ("metrics", "Show Local vs. BYOK telemetry and estimated savings"),
+        ("model", "Interactively select the default LLM provider and model"),
+        ("config", "View or edit global settings (~/.okspec/config.toml)"),
         ("mcp", "Start the embedded JSON-RPC 2.0 MCP server over stdio"),
     ];
 
