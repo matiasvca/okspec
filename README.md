@@ -8,7 +8,8 @@
 **`okspec`** is a CLI workbench, embedded offline web viewer (`axum`), and **MCP server (`stdio`)** compiled into a **single standalone Rust binary** that governs the entire pre-code **Spec-Driven Development (SDD)** lifecycle before a single line of application code is written:
 
 > **Intent (`G0`) → Formal Spec (`G1`) → Architecture & ADRs (`G2`) → Atomic Plan (`G3`) → Handoff (`AGENTS.md` / `CLAUDE.md` / `prompt-pack` / MCP)**
-> https://github.com/user-attachments/assets/94e8adf7-0107-4983-a3bd-55f29f5a1c05
+
+https://github.com/user-attachments/assets/94e8adf7-0107-4983-a3bd-55f29f5a1c05
 
 ---
 
